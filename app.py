@@ -145,7 +145,14 @@ def stream_model_reply(messages, reply_length):
     token_limits = {80: 256, 160: 512, 280: 768}
     num_predict = token_limits.get(reply_length, 512)
     if MODEL_BACKEND == "gateway":
-        token = os.getenv("AI_GATEWAY_API_KEY") or os.getenv("VERCEL_OIDC_TOKEN")
+        # Vercel rotates this token and sends the current value with each
+        # function request. Prefer it in production so an old or invalid
+        # AI_GATEWAY_API_KEY setting cannot override the project OIDC token.
+        token = (
+            (request.headers.get("x-vercel-oidc-token") if IS_VERCEL else None)
+            or os.getenv("AI_GATEWAY_API_KEY")
+            or os.getenv("VERCEL_OIDC_TOKEN")
+        )
         if not token:
             raise RuntimeError("Vercel AI Gateway authentication is missing. Connect the project to Vercel AI Gateway and redeploy.")
         response = requests.post(
