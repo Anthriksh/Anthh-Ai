@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% set joining = mode == "signup" %}
+{% block title %}{{ 'Create account' if joining else 'Sign in' }} · Anthh AI{% endblock %}
+{% block body %}
+<main class="auth-shell">
+  <section class="auth-brand">
+    <a class="brand" href="{{ url_for('login') }}"><span class="brand-mark">A</span><span>Anthh AI<span class="brand-dot">.</span></span></a>
+    <div class="brand-copy"><div class="eyebrow"><span class="live-dot"></span> YOUR PERSONAL AI WORKSPACE</div><h1>Your thoughts.<br><span>Your space.</span></h1><p>Your account, chats, and AI replies stay on this Mac. Anthh AI runs its model on your computer.</p></div>
+    <div class="brand-foot"><span class="orb orb-one"></span><span class="orb orb-two"></span><span class="brand-caption">A little more you, every conversation.</span></div>
+  </section>
+  <section class="auth-panel">
+    <div class="auth-card">
+      <div class="eyebrow muted">LOCAL AI WORKSPACE</div>
+      <h2>{{ 'Create your space' if joining else 'Welcome back' }}</h2>
+      <p class="auth-subtitle">{{ 'Choose a username and password to get started.' if joining else 'Sign in to pick up where you left off.' }}</p>
+      <form method="post" class="auth-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label for="username">Username</label>
+        <input id="username" name="username" type="text" minlength="3" maxlength="24" pattern="[A-Za-z0-9_]+" autocomplete="username" placeholder="e.g. alex_notes" required autofocus>
+        {% if joining %}<small>3–24 letters, numbers, or underscores.</small>{% endif %}
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" minlength="{{ 12 if joining else 1 }}" autocomplete="{{ 'new-password' if joining else 'current-password' }}" placeholder="{{ 'At least 12 characters' if joining else 'Your password' }}" required>
+        {% if joining %}<small>Use at least 12 characters. There’s no email recovery for this local app.</small>{% endif %}
+        <button class="button primary full" type="submit">{{ 'Create account' if joining else 'Sign in' }} <span>→</span></button>
+      </form>
+      <p class="auth-switch">{{ 'Already have an account?' if joining else 'New to Anthh AI?' }} <a href="{{ url_for('login' if joining else 'signup') }}">{{ 'Sign in' if joining else 'Create an account' }}</a></p>
+      <div class="local-note"><span>⌂</span> Runs on this Mac · No cloud token needed</div>
+    </div>
+  </section>
+</main>
+{% endblock %}

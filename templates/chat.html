@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}Chat · Anthh AI{% endblock %}
+{% block head %}<meta name="description" content="Your private local AI workspace">{% endblock %}
+{% block body %}
+<div class="app-shell">
+  <aside class="sidebar" id="sidebar">
+    <a class="brand side-brand" href="{{ url_for('chat') }}"><span class="brand-mark">A</span><span>Anthh AI<span class="brand-dot">.</span></span></a>
+    <button class="button new-chat" id="new-chat"><span>＋</span> New conversation</button>
+    <div class="side-label">YOUR SPACE</div>
+    <a class="side-link" href="{{ url_for('memories_page') }}"><span class="side-icon">✳</span> Saved memories <span class="side-arrow">↗</span></a>
+    <div class="side-label history-label">YOUR CONVERSATIONS</div>
+    <nav class="conversation-list" aria-label="Recent conversations">
+      {% for item in conversations %}
+      <a class="conversation-link {{ 'active' if active and active.id == item.id else '' }}" href="{{ url_for('chat', c=item.id) }}"><span class="conversation-glyph">◌</span><span class="conversation-title">{{ item.title }}</span></a>
+      {% else %}<div class="empty-history">Your conversations will appear here.</div>{% endfor %}
+    </nav>
+    <div class="sidebar-bottom">
+      <div class="user-avatar">{{ current_user.username[:1]|upper }}</div>
+      <div class="user-block"><strong>{{ current_user.username }}</strong><span>Personal workspace</span></div>
+      <form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="icon-button" title="Sign out" aria-label="Sign out">↗</button></form>
+    </div>
+  </aside>
+  <main class="main-panel">
+    <header class="topbar">
+      <button class="icon-button mobile-menu" id="menu-toggle" aria-label="Toggle menu">☰</button>
+      <div class="top-context"><span class="status-chip"><i></i> QWEN3.5 · LOCAL</span><span class="context-divider">/</span><span>{{ active.title if active else 'A fresh start' }}</span></div>
+      <div class="top-actions">
+        <form class="settings-inline" method="post" action="{{ url_for('settings') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><label for="reply_length">Reply length</label><select id="reply_length" name="reply_length" onchange="this.form.submit()"><option value="80" {{ 'selected' if current_user.reply_length == 80 }}>Short</option><option value="160" {{ 'selected' if current_user.reply_length == 160 }}>Balanced</option><option value="280" {{ 'selected' if current_user.reply_length == 280 }}>Detailed</option></select></form>
+        {% if active %}<button class="icon-button delete-chat" data-id="{{ active.id }}" title="Delete conversation" aria-label="Delete conversation">⌫</button>{% endif %}
+      </div>
+    </header>
+    <section class="chat-scroll" id="chat-scroll">
+      <div class="chat-content" id="chat-content" data-conversation-id="{{ active.id if active else '' }}">
+        {% if active and active.messages %}
+          {% for message in active.messages %}
+          <article class="message-row {{ 'user-row' if message.role == 'user' else 'assistant-row' }}"><div class="message-avatar {{ 'user-avatar' if message.role == 'user' else 'ai-avatar' }}">{{ current_user.username[:1]|upper if message.role == 'user' else 'A' }}</div><div class="message-body"><div class="message-name">{{ current_user.username if message.role == 'user' else 'Anthh AI' }}</div><div class="message-text">{{ message.content }}</div></div></article>
+          {% endfor %}
+        {% else %}
+          <div class="welcome" id="welcome">
+            <div class="welcome-kicker"><span class="welcome-icon"><span class="welcome-spark">✳</span></span><span class="eyebrow muted">A SPACE TO THINK CLEARLY</span></div>
+            <h1>What’s on<br><em>your mind?</em></h1>
+            <p>Start with a question, a half-formed idea, or one of these quick starts. Anthh AI will help you take it from there.</p>
+            <div class="prompt-grid">
+              <button class="prompt-card" data-prompt="Help me plan a focused 45-minute study session. Ask me which subject first, then break it into manageable blocks with short breaks."><span class="prompt-icon">◷</span><span class="prompt-label">PLAN</span><strong>Make a study session that works</strong><i>↗</i></button>
+              <button class="prompt-card" data-prompt="Explain a difficult topic in simple steps, with a real-world analogy and one short example. Ask me what topic first."><span class="prompt-icon">✳</span><span class="prompt-label">UNDERSTAND</span><strong>Make a tricky idea click</strong><i>↗</i></button>
+              <button class="prompt-card" data-prompt="Help me brainstorm three small Python projects I could finish this week, and tell me what I would learn from each."><span class="prompt-icon">⌘</span><span class="prompt-label">CREATE</span><strong>Find a project worth building</strong><i>↗</i></button>
+              <button class="prompt-card" data-prompt="Help me turn my tasks into a realistic plan for today. Ask me what I need to get done and how much time I have."><span class="prompt-icon">↗</span><span class="prompt-label">GET UNSTUCK</span><strong>Turn a messy day into a plan</strong><i>↗</i></button>
+            </div>
+          </div>
+        {% endif %}
+      </div>
+    </section>
+    <div class="composer-wrap"><form class="composer" id="chat-form"><textarea id="message-input" rows="1" maxlength="4000" placeholder="Message Anthh AI…" aria-label="Your message"></textarea><div class="composer-bottom"><span class="composer-hint"><kbd>↵</kbd> to send <span>·</span> <kbd>⇧ ↵</kbd> for a new line</span><button class="send-button" id="send-button" type="submit" aria-label="Send message">↑</button></div></form><div class="privacy-caption"><span class="privacy-dot"></span> Local model · Your saved memories stay in your control</div></div>
+  </main>
+</div>
+<div class="toast" id="toast" role="status"></div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='app.js') }}" defer></script>{% endblock %}
