@@ -359,11 +359,33 @@ def send_message():
             yield "data: " + json.dumps({"type": "error", "error": message}) + "\n\n"
         except requests.HTTPError as error:
             db.session.rollback()
-            app.logger.exception("Configured model service returned an HTTP error")
+            response = error.response
+            gateway_error_type = None
+            if MODEL_BACKEND == "gateway" and response is not None:
+                try:
+                    error_payload = response.json()
+                    gateway_error = error_payload.get("error", {}) if isinstance(error_payload, dict) else {}
+                    if isinstance(gateway_error, dict):
+                        gateway_error_type = gateway_error.get("type") or gateway_error.get("code")
+                except (ValueError, TypeError):
+                    pass
+                # Keep logs useful without recording request bodies, credentials,
+                # or arbitrary provider error text.
+                app.logger.error(
+                    "Vercel AI Gateway rejected a request (HTTP %s, error type %s)",
+                    response.status_code,
+                    gateway_error_type or "unknown",
+                )
+            else:
+                app.logger.exception("Configured model service returned an HTTP error")
             if MODEL_BACKEND == "ollama" and error.response is not None and error.response.status_code == 404:
                 message = f"The {MODEL_NAME} model isn’t downloaded yet. In Terminal, run: ollama pull {MODEL_NAME}"
-            elif error.response is not None and error.response.status_code in (401, 403):
-                message = "The AI service rejected its connection. Check the Vercel AI Gateway connection and redeploy."
+            elif response is not None and response.status_code == 401:
+                message = "Vercel AI Gateway rejected the API key (401). Check that AI_GATEWAY_API_KEY is a Gateway API key from the same Vercel team as this project, then redeploy. Never share the key in chat."
+            elif response is not None and response.status_code == 403 and gateway_error_type == "access_denied":
+                message = "Vercel AI Gateway denied this team’s access (403 access_denied). The request reached Gateway, but Vercel blocked it before the model replied. Check AI Gateway → Logs; if it still fails with a key from this same team, contact Vercel Support and include the failed request time. Don’t share your API key."
+            elif response is not None and response.status_code == 403:
+                message = "Vercel AI Gateway denied the request (403). Check the Gateway key and team access in Vercel. If those are correct, contact Vercel Support with the failed request time. Don’t share your API key."
             else:
                 message = "The AI service returned an error. Check the Vercel AI Gateway model setting and try again."
             yield "data: " + json.dumps({"type": "error", "error": message}) + "\n\n"
