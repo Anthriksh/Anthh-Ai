@@ -2,6 +2,7 @@ import os
 import re
 import secrets
 import json
+import hmac
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -16,19 +17,31 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
-MODEL_NAME = os.getenv("MODEL_NAME", "qwen3.5:4b")
+MODEL_BACKEND = os.getenv("MODEL_BACKEND", "gateway" if os.getenv("VERCEL") else "ollama").strip().lower()
+MODEL_NAME = os.getenv("MODEL_NAME", "qwen3.5:4b" if MODEL_BACKEND == "ollama" else "nvidia/nemotron-3.5-lightning-free")
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")
+AI_GATEWAY_URL = os.getenv("AI_GATEWAY_URL", "https://ai-gateway.vercel.sh/v1")
+IS_VERCEL = bool(os.getenv("VERCEL"))
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+SECRET_KEY = os.getenv("SECRET_KEY", "").strip()
+SIGNUP_CODE = os.getenv("SIGNUP_CODE", "").strip()
+DEPLOYMENT_CONFIG_ERROR = IS_VERCEL and (not DATABASE_URL or not SECRET_KEY or not SIGNUP_CODE)
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = "postgresql+psycopg://" + DATABASE_URL[len("postgres://"):]
+elif DATABASE_URL.startswith("postgresql://"):
+    DATABASE_URL = "postgresql+psycopg://" + DATABASE_URL[len("postgresql://"):]
 MAX_MESSAGE_CHARS = 4000
 MAX_MEMORY_CHARS = 240
 
-app = Flask(__name__)
+app = Flask(__name__, static_folder="public/static", static_url_path="/static")
 app.config.update(
-    SECRET_KEY=os.getenv("SECRET_KEY") or secrets.token_hex(32),
-    SQLALCHEMY_DATABASE_URI=f"sqlite:///{BASE_DIR / 'localmind.sqlite3'}",
+    SECRET_KEY=SECRET_KEY or secrets.token_hex(32),
+    SQLALCHEMY_DATABASE_URI=DATABASE_URL or ("sqlite:////tmp/anthh-ai-unconfigured.sqlite3" if IS_VERCEL else f"sqlite:///{BASE_DIR / 'localmind.sqlite3'}"),
     SQLALCHEMY_TRACK_MODIFICATIONS=False,
+    SQLALCHEMY_ENGINE_OPTIONS={"pool_pre_ping": True, "pool_size": 1, "max_overflow": 0} if DATABASE_URL else {},
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
-    SESSION_COOKIE_SECURE=os.getenv("COOKIE_SECURE", "0") == "1",
+    SESSION_COOKIE_SECURE=(IS_VERCEL or os.getenv("COOKIE_SECURE", "0") == "1"),
     MAX_CONTENT_LENGTH=64 * 1024,
 )
 db = SQLAlchemy(app)
@@ -37,6 +50,11 @@ login_manager = LoginManager(app)
 login_manager.login_view = "login"
 login_manager.login_message = "Sign in to open your chats."
 login_manager.login_message_category = "info"
+
+
+@app.context_processor
+def template_settings():
+    return {"is_vercel": IS_VERCEL, "cloud_mode": MODEL_BACKEND == "gateway"}
 
 
 class User(UserMixin, db.Model):
@@ -85,6 +103,24 @@ def load_user(user_id):
     return db.session.get(User, int(user_id))
 
 
+def deployment_setup_response():
+    missing = []
+    if not DATABASE_URL:
+        missing.append("DATABASE_URL (your hosted PostgreSQL connection string)")
+    if not SECRET_KEY:
+        missing.append("SECRET_KEY (a long random value)")
+    if not SIGNUP_CODE:
+        missing.append("SIGNUP_CODE (a private invite code)")
+    body = "<h1>Anthh AI is almost ready</h1><p>The Vercel project needs these private environment settings before sign-in can start:</p><ul>" + "".join(f"<li>{item}</li>" for item in missing) + "</ul><p>Add them in Vercel → Anthh AI project → Settings → Environment Variables, then redeploy.</p>"
+    return Response(body, status=503, content_type="text/html; charset=utf-8")
+
+
+@app.before_request
+def require_hosted_configuration():
+    if DEPLOYMENT_CONFIG_ERROR:
+        return deployment_setup_response()
+
+
 def build_model_messages(user, conversation):
     memories = Memory.query.filter_by(user_id=user.id).order_by(Memory.id.desc()).limit(20).all()
     memory_block = "\n".join(f"- {memory.content}" for memory in reversed(memories))
@@ -108,27 +144,42 @@ def stream_model_reply(messages, reply_length):
     # choice enough generation room to avoid ending ordinary answers mid-sentence.
     token_limits = {80: 256, 160: 512, 280: 768}
     num_predict = token_limits.get(reply_length, 512)
-    response = requests.post(
-        f"{OLLAMA_URL.rstrip('/')}/api/chat",
-        json={
-            "model": MODEL_NAME,
-            "messages": messages,
-            "stream": True,
-            "think": False,
-            "options": {
-                "num_ctx": 4096,
-                "num_predict": num_predict,
-                "temperature": 0.7,
-                "top_p": 0.8,
-            },
-        },
-        stream=True,
-        timeout=(10, 600),
-    )
+    if MODEL_BACKEND == "gateway":
+        token = os.getenv("AI_GATEWAY_API_KEY") or os.getenv("VERCEL_OIDC_TOKEN")
+        if not token:
+            raise RuntimeError("Vercel AI Gateway authentication is missing. Connect the project to Vercel AI Gateway and redeploy.")
+        response = requests.post(
+            f"{AI_GATEWAY_URL.rstrip('/')}/chat/completions",
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            json={"model": MODEL_NAME, "messages": messages, "stream": True,
+                  "max_tokens": num_predict, "temperature": 0.7, "top_p": 0.8},
+            stream=True, timeout=(10, 120),
+        )
+    elif MODEL_BACKEND == "ollama":
+        response = requests.post(
+            f"{OLLAMA_URL.rstrip('/')}/api/chat",
+            json={"model": MODEL_NAME, "messages": messages, "stream": True, "think": False,
+                  "options": {"num_ctx": 4096, "num_predict": num_predict, "temperature": 0.7, "top_p": 0.8}},
+            stream=True, timeout=(10, 600),
+        )
+    else:
+        raise RuntimeError("MODEL_BACKEND must be either 'ollama' or 'gateway'.")
     try:
         response.raise_for_status()
         for line in response.iter_lines(decode_unicode=True):
             if not line:
+                continue
+            if MODEL_BACKEND == "gateway":
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                payload = json.loads(data)
+                choices = payload.get("choices") or []
+                piece = ((choices[0].get("delta") or {}).get("content") if choices else "")
+                if piece:
+                    yield piece
                 continue
             payload = json.loads(line)
             if payload.get("error"):
@@ -164,6 +215,8 @@ def maybe_save_memory(user, text):
 
 @app.get("/signup")
 def signup():
+    if DEPLOYMENT_CONFIG_ERROR:
+        return deployment_setup_response()
     if current_user.is_authenticated:
         return redirect(url_for("chat"))
     return render_template("auth.html", mode="signup")
@@ -171,6 +224,11 @@ def signup():
 
 @app.post("/signup")
 def signup_post():
+    if DEPLOYMENT_CONFIG_ERROR:
+        return deployment_setup_response()
+    if IS_VERCEL and not hmac.compare_digest(request.form.get("signup_code", ""), SIGNUP_CODE):
+        flash("That invite code doesn’t match.", "error")
+        return render_template("auth.html", mode="signup"), 403
     username = request.form.get("username", "").strip()
     password = request.form.get("password", "")
     if not re.fullmatch(r"[A-Za-z0-9_]{3,24}", username):
@@ -192,6 +250,8 @@ def signup_post():
 
 @app.get("/login")
 def login():
+    if DEPLOYMENT_CONFIG_ERROR:
+        return deployment_setup_response()
     if current_user.is_authenticated:
         return redirect(url_for("chat"))
     return render_template("auth.html", mode="login")
@@ -199,6 +259,8 @@ def login():
 
 @app.post("/login")
 def login_post():
+    if DEPLOYMENT_CONFIG_ERROR:
+        return deployment_setup_response()
     username = request.form.get("username", "").strip()
     user = User.query.filter_by(username=username).first()
     if not user or not user.check_password(request.form.get("password", "")):
@@ -225,7 +287,7 @@ def chat():
         active = Conversation.query.filter_by(id=selected, user_id=current_user.id).first_or_404()
     elif conversations:
         active = conversations[0]
-    return render_template("chat.html", conversations=conversations, active=active)
+    return render_template("chat.html", conversations=conversations, active=active, cloud_mode=MODEL_BACKEND == "gateway")
 
 
 @app.post("/api/conversations")
@@ -285,21 +347,23 @@ def send_message():
             yield "data: " + json.dumps({"type": "done"}) + "\n\n"
         except requests.ConnectionError:
             db.session.rollback()
-            app.logger.exception("Could not connect to Ollama")
-            message = "Couldn’t reach Ollama. Open the Ollama app, then try again."
+            app.logger.exception("Could not connect to the configured model service")
+            message = "Couldn’t reach the AI service. Try again in a moment."
             yield "data: " + json.dumps({"type": "error", "error": message}) + "\n\n"
         except requests.HTTPError as error:
             db.session.rollback()
-            app.logger.exception("Ollama returned an HTTP error")
-            if error.response is not None and error.response.status_code == 404:
+            app.logger.exception("Configured model service returned an HTTP error")
+            if MODEL_BACKEND == "ollama" and error.response is not None and error.response.status_code == 404:
                 message = f"The {MODEL_NAME} model isn’t downloaded yet. In Terminal, run: ollama pull {MODEL_NAME}"
+            elif error.response is not None and error.response.status_code in (401, 403):
+                message = "The AI service rejected its connection. Check the Vercel AI Gateway connection and redeploy."
             else:
-                message = "Ollama returned an error. Check that the local model is installed and try again."
+                message = "The AI service returned an error. Check the Vercel AI Gateway model setting and try again."
             yield "data: " + json.dumps({"type": "error", "error": message}) + "\n\n"
         except Exception:
             db.session.rollback()
-            app.logger.exception("Local model reply failed")
-            message = "The local model couldn’t finish that reply. Check Ollama’s Terminal output and try again."
+            app.logger.exception("Model reply failed")
+            message = "Anthh AI couldn’t finish that reply. Check the model connection and try again."
             yield "data: " + json.dumps({"type": "error", "error": message}) + "\n\n"
 
     return Response(reply_stream(), mimetype="text/event-stream", headers={
@@ -321,7 +385,7 @@ def delete_conversation(conversation_id):
 @login_required
 def memories_page():
     memories = Memory.query.filter_by(user_id=current_user.id).order_by(Memory.id.desc()).all()
-    return render_template("memories.html", memories=memories)
+    return render_template("memories.html", memories=memories, cloud_mode=MODEL_BACKEND == "gateway")
 
 
 @app.post("/api/memories")

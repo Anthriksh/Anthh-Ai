@@ -23,7 +23,7 @@
   <main class="main-panel">
     <header class="topbar">
       <button class="icon-button mobile-menu" id="menu-toggle" aria-label="Toggle menu">☰</button>
-      <div class="top-context"><span class="status-chip"><i></i> QWEN3.5 · LOCAL</span><span class="context-divider">/</span><span>{{ active.title if active else 'A fresh start' }}</span></div>
+      <div class="top-context"><span class="status-chip"><i></i> {{ 'ANTHH AI · CLOUD' if cloud_mode else 'QWEN3.5 · LOCAL' }}</span><span class="context-divider">/</span><span>{{ active.title if active else 'A fresh start' }}</span></div>
       <div class="top-actions">
         <form class="settings-inline" method="post" action="{{ url_for('settings') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><label for="reply_length">Reply length</label><select id="reply_length" name="reply_length" onchange="this.form.submit()"><option value="80" {{ 'selected' if current_user.reply_length == 80 }}>Short</option><option value="160" {{ 'selected' if current_user.reply_length == 160 }}>Balanced</option><option value="280" {{ 'selected' if current_user.reply_length == 280 }}>Detailed</option></select></form>
         {% if active %}<button class="icon-button delete-chat" data-id="{{ active.id }}" title="Delete conversation" aria-label="Delete conversation">⌫</button>{% endif %}
@@ -50,7 +50,7 @@
         {% endif %}
       </div>
     </section>
-    <div class="composer-wrap"><form class="composer" id="chat-form"><textarea id="message-input" rows="1" maxlength="4000" placeholder="Message Anthh AI…" aria-label="Your message"></textarea><div class="composer-bottom"><span class="composer-hint"><kbd>↵</kbd> to send <span>·</span> <kbd>⇧ ↵</kbd> for a new line</span><button class="send-button" id="send-button" type="submit" aria-label="Send message">↑</button></div></form><div class="privacy-caption"><span class="privacy-dot"></span> Local model · Your saved memories stay in your control</div></div>
+    <div class="composer-wrap"><form class="composer" id="chat-form"><textarea id="message-input" rows="1" maxlength="4000" placeholder="Message Anthh AI…" aria-label="Your message"></textarea><div class="composer-bottom"><span class="composer-hint"><kbd>↵</kbd> to send <span>·</span> <kbd>⇧ ↵</kbd> for a new line</span><button class="send-button" id="send-button" type="submit" aria-label="Send message">↑</button></div></form><div class="privacy-caption"><span class="privacy-dot"></span> {{ 'Cloud AI · Prompts and relevant memories go to the hosted model; chats are saved in the hosted database.' if cloud_mode else 'Local model · Your saved memories stay in your control' }}</div></div>
   </main>
 </div>
 <div class="toast" id="toast" role="status"></div>

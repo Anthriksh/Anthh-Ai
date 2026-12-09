@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
   {% block head %}{% endblock %}
 </head>
-<body>
+<body data-cloud-mode="{{ 'true' if cloud_mode else 'false' }}">
   {% with notices = get_flashed_messages(with_categories=true) %}
     {% if notices %}<div class="flash-stack">{% for category, message in notices %}<div class="flash {{ category }}">{{ message }}</div>{% endfor %}</div>{% endif %}
   {% endwith %}

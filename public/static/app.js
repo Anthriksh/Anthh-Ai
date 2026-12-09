@@ -42,7 +42,7 @@ function appendMessage(role, text, pending = false) {
   const message = document.createElement('div');
   message.className = 'message-text';
   message.textContent = text;
-  if (pending) message.innerHTML = '<span class="typing-dots"><i></i><i></i><i></i></span><span class="typing-label">Thinking on your Mac…</span>';
+  if (pending) message.innerHTML = '<span class="typing-dots"><i></i><i></i><i></i></span><span class="typing-label">' + (document.body.dataset.cloudMode === 'true' ? 'Thinking…' : 'Thinking on your Mac…') + '</span>';
   body.append(name, message);
   row.append(avatar, body);
   content.append(row);
