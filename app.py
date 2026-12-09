@@ -305,6 +305,13 @@ def send_message():
     data = request.get_json(silent=True) or {}
     text = str(data.get("message", "")).strip()
     conversation_id = data.get("conversation_id")
+    if conversation_id not in (None, ""):
+        try:
+            conversation_id = int(conversation_id)
+        except (TypeError, ValueError):
+            return jsonify(error="That chat could not be found. Refresh the page and try again."), 400
+        if conversation_id < 1:
+            return jsonify(error="That chat could not be found. Refresh the page and try again."), 400
     if not text or len(text) > MAX_MESSAGE_CHARS:
         return jsonify(error=f"Write a message under {MAX_MESSAGE_CHARS} characters."), 400
     conversation = None
@@ -359,6 +366,14 @@ def send_message():
                 message = "The AI service rejected its connection. Check the Vercel AI Gateway connection and redeploy."
             else:
                 message = "The AI service returned an error. Check the Vercel AI Gateway model setting and try again."
+            yield "data: " + json.dumps({"type": "error", "error": message}) + "\n\n"
+        except RuntimeError as error:
+            db.session.rollback()
+            app.logger.exception("Model configuration or service error")
+            if "AI Gateway authentication is missing" in str(error):
+                message = "The AI model connection isn’t configured yet. Connect this Vercel project to AI Gateway, or add AI_GATEWAY_API_KEY in Production settings, then redeploy."
+            else:
+                message = "The AI model returned an error. Check the model settings and try again."
             yield "data: " + json.dumps({"type": "error", "error": message}) + "\n\n"
         except Exception:
             db.session.rollback()
