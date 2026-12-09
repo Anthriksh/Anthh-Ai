@@ -385,7 +385,10 @@ def send_message():
             elif response is not None and response.status_code == 403 and gateway_error_type == "access_denied":
                 message = "Vercel AI Gateway denied this team’s access (403 access_denied). The request reached Gateway, but Vercel blocked it before the model replied. Check AI Gateway → Logs; if it still fails with a key from this same team, contact Vercel Support and include the failed request time. Don’t share your API key."
             elif response is not None and response.status_code == 403:
-                message = "Vercel AI Gateway denied the request (403). Check the Gateway key and team access in Vercel. If those are correct, contact Vercel Support with the failed request time. Don’t share your API key."
+                safe_error_type = gateway_error_type if isinstance(gateway_error_type, str) else ""
+                safe_error_type = safe_error_type[:40] if re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", safe_error_type) else ""
+                detail = f" Gateway category: {safe_error_type}." if safe_error_type else ""
+                message = f"Vercel AI Gateway denied the request (403).{detail} Check the Gateway key and team access in Vercel. If those are correct, contact Vercel Support with the failed request time. Don’t share your API key."
             else:
                 message = "The AI service returned an error. Check the Vercel AI Gateway model setting and try again."
             yield "data: " + json.dumps({"type": "error", "error": message}) + "\n\n"
