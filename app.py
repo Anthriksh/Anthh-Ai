@@ -18,9 +18,11 @@ from werkzeug.security import check_password_hash, generate_password_hash
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
 MODEL_BACKEND = os.getenv("MODEL_BACKEND", "gateway" if os.getenv("VERCEL") else "ollama").strip().lower()
-MODEL_NAME = os.getenv("MODEL_NAME", "qwen3.5:4b" if MODEL_BACKEND == "ollama" else "nvidia/nemotron-3.5-lightning-free")
+MODEL_NAME = os.getenv("MODEL_NAME", "nvidia/nemotron-3.5-lightning-free" if MODEL_BACKEND == "gateway" else "qwen3.5:4b")
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")
 AI_GATEWAY_URL = os.getenv("AI_GATEWAY_URL", "https://ai-gateway.vercel.sh/v1")
+OLLAMA_TUNNEL_URL = os.getenv("OLLAMA_TUNNEL_URL", "").rstrip("/")
+OLLAMA_TUNNEL_TOKEN = os.getenv("OLLAMA_TUNNEL_TOKEN", "")
 IS_VERCEL = bool(os.getenv("VERCEL"))
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 SECRET_KEY = os.getenv("SECRET_KEY", "").strip()
@@ -54,7 +56,7 @@ login_manager.login_message_category = "info"
 
 @app.context_processor
 def template_settings():
-    return {"is_vercel": IS_VERCEL, "cloud_mode": MODEL_BACKEND == "gateway"}
+    return {"is_vercel": IS_VERCEL, "cloud_mode": MODEL_BACKEND != "ollama"}
 
 
 class User(UserMixin, db.Model):
@@ -169,20 +171,32 @@ def stream_model_reply(messages, reply_length):
                   "options": {"num_ctx": 4096, "num_predict": num_predict, "temperature": 0.7, "top_p": 0.8}},
             stream=True, timeout=(10, 600),
         )
+    elif MODEL_BACKEND == "tunnel":
+        if not OLLAMA_TUNNEL_URL or not OLLAMA_TUNNEL_TOKEN:
+            raise RuntimeError("The Mac model tunnel is not configured.")
+        response = requests.post(
+            f"{OLLAMA_TUNNEL_URL}/internal/chat",
+            headers={"Authorization": f"Bearer {OLLAMA_TUNNEL_TOKEN}", "Content-Type": "application/json"},
+            json={"messages": messages, "max_tokens": num_predict},
+            stream=True, timeout=(10, 600),
+        )
     else:
-        raise RuntimeError("MODEL_BACKEND must be either 'ollama' or 'gateway'.")
+        raise RuntimeError("MODEL_BACKEND must be 'ollama', 'gateway', or 'tunnel'.")
     try:
         response.raise_for_status()
+        response.encoding = "utf-8"
         for line in response.iter_lines(decode_unicode=True):
             if not line:
                 continue
-            if MODEL_BACKEND == "gateway":
+            if MODEL_BACKEND in ("gateway", "tunnel"):
                 if not line.startswith("data:"):
                     continue
                 data = line[5:].strip()
                 if data == "[DONE]":
                     break
                 payload = json.loads(data)
+                if payload.get("error"):
+                    raise RuntimeError("The model bridge reported a generation error.")
                 choices = payload.get("choices") or []
                 piece = ((choices[0].get("delta") or {}).get("content") if choices else "")
                 if piece:
@@ -294,7 +308,7 @@ def chat():
         active = Conversation.query.filter_by(id=selected, user_id=current_user.id).first_or_404()
     elif conversations:
         active = conversations[0]
-    return render_template("chat.html", conversations=conversations, active=active, cloud_mode=MODEL_BACKEND == "gateway")
+    return render_template("chat.html", conversations=conversations, active=active, cloud_mode=MODEL_BACKEND != "ollama")
 
 
 @app.post("/api/conversations")
@@ -364,6 +378,11 @@ def send_message():
             app.logger.exception("Could not connect to the configured model service")
             message = "Couldn’t reach the AI service. Try again in a moment."
             yield "data: " + json.dumps({"type": "error", "error": message}) + "\n\n"
+        except requests.Timeout:
+            db.session.rollback()
+            app.logger.warning("The configured model service timed out")
+            message = "The model took too long to reply. Check that your Mac is awake and Ollama is ready, then try again."
+            yield "data: " + json.dumps({"type": "error", "error": message}) + "\n\n"
         except requests.HTTPError as error:
             db.session.rollback()
             response = error.response
@@ -387,6 +406,10 @@ def send_message():
                 app.logger.exception("Configured model service returned an HTTP error")
             if MODEL_BACKEND == "ollama" and error.response is not None and error.response.status_code == 404:
                 message = f"The {MODEL_NAME} model isn’t downloaded yet. In Terminal, run: ollama pull {MODEL_NAME}"
+            elif MODEL_BACKEND == "tunnel" and response is not None and response.status_code == 401:
+                message = "The Mac model bridge rejected the request. Check that the same private tunnel token is set on Vercel and your Mac."
+            elif MODEL_BACKEND == "tunnel":
+                message = "Couldn’t reach the Mac model bridge. Check that Ollama, the bridge, and Cloudflare Tunnel are running."
             elif response is not None and response.status_code == 401:
                 message = "Vercel AI Gateway rejected the API key (401). Check that AI_GATEWAY_API_KEY is a Gateway API key from the same Vercel team as this project, then redeploy. Never share the key in chat."
             elif response is not None and response.status_code == 403 and gateway_error_type == "access_denied":
@@ -397,13 +420,15 @@ def send_message():
                 detail = f" Gateway category: {safe_error_type}." if safe_error_type else ""
                 message = f"Vercel AI Gateway denied the request (403).{detail} Check the Gateway key and team access in Vercel. If those are correct, contact Vercel Support with the failed request time. Don’t share your API key."
             else:
-                message = "The AI service returned an error. Check the Vercel AI Gateway model setting and try again."
+                message = "The AI service returned an error. Check the configured model service and try again."
             yield "data: " + json.dumps({"type": "error", "error": message}) + "\n\n"
         except RuntimeError as error:
             db.session.rollback()
             app.logger.exception("Model configuration or service error")
             if "AI Gateway authentication is missing" in str(error):
                 message = "The AI model connection isn’t configured yet. Connect this Vercel project to AI Gateway, or add AI_GATEWAY_API_KEY in Production settings, then redeploy."
+            elif "Mac model tunnel is not configured" in str(error):
+                message = "The Mac model bridge is not configured yet. Add OLLAMA_TUNNEL_URL and OLLAMA_TUNNEL_TOKEN to Vercel, then redeploy."
             else:
                 message = "The AI model returned an error. Check the model settings and try again."
             yield "data: " + json.dumps({"type": "error", "error": message}) + "\n\n"
@@ -432,7 +457,7 @@ def delete_conversation(conversation_id):
 @login_required
 def memories_page():
     memories = Memory.query.filter_by(user_id=current_user.id).order_by(Memory.id.desc()).all()
-    return render_template("memories.html", memories=memories, cloud_mode=MODEL_BACKEND == "gateway")
+    return render_template("memories.html", memories=memories, cloud_mode=MODEL_BACKEND != "ollama")
 
 
 @app.post("/api/memories")
